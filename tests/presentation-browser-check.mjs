@@ -216,8 +216,109 @@ try {
     assert.match(await page.locator("#error").innerText(), /too large for PNG/);
     const largeSvg = await graphic("svg", "c2");
     assert.match(largeSvg.bytes.toString(), /Denominator: 400/);
+    const mixedSource = join(root, "mixed.csv");
+    const mixedCsv = "ID,Which industry best describes your organization?,Tell us about your experience\n" +
+        Array.from({ length: 200 }, (_, i) =>
+            `${i},${i < 180 ? ["Software", "Education", "Healthcare", "Other"][i % 4] : `Private write-in ${i}`},Private narrative ${i}`).join("\n");
+    await writeFile(mixedSource, mixedCsv + "\nblank,,");
+    const mixedProposal = await viewer.operation("inspect", { path: mixedSource });
+    assert.equal(mixedProposal.profile.fields[1].allowWriteIns, true);
+    mixedProposal.profile.fields[1] = { ...mixedProposal.profile.fields[1],
+        kind: "text", allowWriteIns: false, choices: [] };
+    const mixedReport = await viewer.operation("confirm", { ticket: mixedProposal.ticket, profile: mixedProposal.profile });
+    await page.reload(); await idle();
+    await page.locator(`[data-survey="${mixedReport.surveyId}"]`).click(); await idle();
+    await page.getByRole("button", { name: "All questions", exact: true }).click(); await idle();
+    await page.locator('[data-question="c2"]').click(); await idle();
+    assert.match(await page.locator("#question-detail").innerText(), /text/);
+    await page.locator('[data-edit-question="c2"]').click();
+    await page.locator("#change-interpretation").click(); await idle();
+    assert.equal(await page.locator("#interpretation-kind").inputValue(), "text",
+        "Saved roles must not change to a fresh suggestion without approval.");
+    assert.equal(await page.locator("#interpretation-choices").inputValue(), "Software\nEducation\nHealthcare\nOther");
+    assert.doesNotMatch(await page.locator("#presentation-dialog").innerText(), /Private write-in/);
+    await page.locator("#interpretation-kind").selectOption("choice-writeins");
+    await page.locator("#presentation-chart").selectOption("horizontal");
+    const mixedOptions = await page.locator("#presentation-chart option").evaluateAll(items => items.map(item => item.value));
+    assert.ok(!mixedOptions.some(chart => ["pie", "donut", "stacked"].includes(chart)));
+    await page.locator("#save-presentation").click();
+    await page.locator("#error:not([hidden])").waitFor();
+    assert.match(await page.locator("#error").innerText(), /confirmation/);
+    assert.equal((await viewer.operation("scope")).questions[1].kind, "text");
+    if (process.env.CUSTOMER_VOICE_EVIDENCE) {
+        await page.screenshot({ path: join(process.env.CUSTOMER_VOICE_EVIDENCE, "mixed-interpretation-edit.png") });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    assert.equal(await page.locator("#presentation-dialog").evaluate(dialog => dialog.scrollWidth > dialog.clientWidth), false);
+    if (process.env.CUSTOMER_VOICE_EVIDENCE) {
+        await page.screenshot({ path: join(process.env.CUSTOMER_VOICE_EVIDENCE, "mixed-interpretation-narrow.png") });
+    }
+    await page.locator("#confirm-interpretation").check();
+    await page.locator("#save-presentation").click(); await idle();
+    await page.setViewportSize({ width: 1200, height: 900 });
+    let mixed = await viewer.operation("scope");
+    assert.equal(mixed.questions[1].kind, "choice");
+    assert.equal(mixed.questions[1].unlisted, 20);
+    assert.match(await page.locator("#question-detail").innerText(), /20 unlisted responses are private/);
+    assert.doesNotMatch(await page.locator("#question-detail").innerText(), /Private write-in/);
+    const mixedGraphic = await graphic("svg", "c2");
+    assert.match(mixedGraphic.bytes.toString(), /Denominator: 200/);
+    assert.match(mixedGraphic.bytes.toString(), /20 unlisted responses/);
+    assert.doesNotMatch(mixedGraphic.bytes.toString(), /Private write-in/);
+    await writeFile(mixedSource, mixedCsv + "\nblank,,\nnew,private-new@example.test,Private new narrative");
+    await page.getByRole("button", { name: "Refresh data", exact: true }).click(); await idle();
+    assert.equal((await viewer.operation("scope")).questions[1].unlisted, 21);
+    await viewer.close();
+    viewer = await startViewer({ surveyId: mixedReport.surveyId }, { storage: join(root, "other-profiles") });
+    await page.goto(viewer.url); await idle();
+    mixed = await viewer.operation("scope");
+    assert.equal(mixed.questions[1].unlisted, 21);
+    assert.deepEqual(mixed.questions[1].choices, ["Software", "Education", "Healthcare", "Other"]);
+    assert.equal(mixed.presentations.c2.chart, "horizontal");
+    assert.equal(mixed.questions[2].kind, "text");
+    await page.getByRole("button", { name: "All questions", exact: true }).click(); await idle();
+    await page.locator('[data-question="c2"]').click(); await idle();
+    assert.match(await page.locator("#question-detail").innerText(), /21 unlisted responses are private/);
+    if (process.env.CUSTOMER_VOICE_EVIDENCE) {
+        await page.screenshot({ path: join(process.env.CUSTOMER_VOICE_EVIDENCE, "mixed-interpretation-reopened.png"), fullPage: true });
+    }
+    await page.locator('[data-edit-question="c2"]').click();
+    await page.locator("#interpretation-profile").click(); await idle();
+    assert.ok(await page.locator('[data-field="c2"]').evaluate(row => row.open));
+    assert.equal(await page.locator('[data-field="c2"] [data-key="allowWriteIns"]').isChecked(), true);
+    await page.locator("#confirm-mappings").check();
+    await page.locator("#confirm-profile").click(); await idle();
+    assert.equal((await viewer.operation("scope")).questions[1].unlisted, 21);
+    assert.equal((await viewer.operation("scope")).presentations.c2.chart, "horizontal");
+    const multilineSource = join(root, "multiline.csv");
+    await writeFile(multilineSource, "ID,Which industry best describes your organization?\n" +
+        Array.from({ length: 200 }, (_, i) =>
+            `${i},${i < 90 ? '"Software\nand technology"' : i < 180 ? "Education" : `Write-in ${i}`}`).join("\n"));
+    const multilineProposal = await viewer.operation("inspect", { path: multilineSource });
+    const multilineReport = await viewer.operation("confirm", { ticket: multilineProposal.ticket, profile: multilineProposal.profile });
+    await page.reload(); await idle();
+    await page.locator("#open-export").click();
+    await page.locator(`[data-survey="${multilineReport.surveyId}"]`).click(); await idle();
+    await page.locator("#review-profile").click(); await idle();
+    await page.locator('[data-field="c2"] summary').click();
+    assert.deepEqual(JSON.parse(await page.locator('[data-field="c2"] [data-key="choices"]').inputValue()),
+        ["Software\nand technology", "Education"]);
+    await page.locator("#confirm-mappings").check();
+    await page.locator("#confirm-profile").click(); await idle();
+    assert.equal((await viewer.operation("scope")).questions[1].unlisted, 20);
+    await page.getByRole("button", { name: "All questions", exact: true }).click(); await idle();
+    await page.locator('[data-question="c2"]').click(); await idle();
+    await page.locator('[data-edit-question="c2"]').click();
+    await page.locator("#change-interpretation").click(); await idle();
+    assert.deepEqual(JSON.parse(await page.locator("#interpretation-choices").inputValue()),
+        ["Software\nand technology", "Education"]);
+    await page.locator("#confirm-interpretation").check();
+    await page.locator("#save-presentation").click(); await idle();
+    assert.equal((await viewer.operation("scope")).questions[1].unlisted, 20);
+    assert.deepEqual((await viewer.operation("scope")).questions[1].distribution.map(d => d.count), [90, 90]);
     assert.deepEqual(errors, []);
-    console.log("Presentation browser check passed: all chart choices, edit/save, refresh and restart, SVG/PNG contents and size limit, text counts across views, settings export/import/cancel/rejection, second profile with 70 responses, narrow/dark views, long Unicode labels, and question-type changes.");
+    console.log("Presentation browser check passed: chart choices, edit/save, refresh and restart, SVG/PNG, settings privacy, narrow/dark views, and saved-text -> Edit interpretation -> chart -> refresh -> fresh reopen with private unlisted counts and focused Review profile.");
 } finally {
     await browser.close();
     await viewer.close();

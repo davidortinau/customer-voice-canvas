@@ -81,6 +81,26 @@
   <form id="presentation-form">
     <h2>Edit question presentation</h2>
     <p id="presentation-question"></p>
+    <button id="change-interpretation" type="button">Change response interpretation</button>
+    <div id="interpretation-controls" hidden>
+      <label>Response interpretation<select id="interpretation-kind">
+        <option value="text">Written answers (private reader)</option>
+        <option value="choice">Single choice (complete list)</option>
+        <option value="choice-writeins">Listed categories with private unlisted responses</option>
+      </select></label>
+      <div id="interpretation-choice-controls">
+        <label>Approved chart labels<textarea id="interpretation-choices"></textarea></label>
+        <p class="fine">Use one exact response per line. Lists with embedded line breaks use a JSON array.
+        Approved labels are visible in charts and saved in the profile. Check that they contain no private information.</p>
+        <p id="interpretation-suggestion" class="fine"></p>
+      </div>
+      <p class="notice">The export does not define the fixed option list or which responses are Other.
+      Listed-category mode charts exact matches only. Unlisted responses stay private and are counted separately.
+      It does not rename rare answers Other. A complete list rejects new unlisted values on refresh.
+      Changes reset this question's scoring, exclusions, and cohort-filter setting.</p>
+      <label><input id="confirm-interpretation" type="checkbox">I checked the response meaning and approve these chart labels.</label>
+    </div>
+    <button id="interpretation-profile" type="button">Review profile: all question types and privacy settings</button>
     <label>Chart type<select id="presentation-chart"></select></label>
     <p class="fine">Only charts that match this question type are shown. Save the profile first to keep chart settings.</p>
     <div class="actions"><button id="save-presentation" type="submit" class="primary">Save presentation</button><button id="cancel-presentation" type="button">Cancel</button></div>

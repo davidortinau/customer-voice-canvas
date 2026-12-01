@@ -18,6 +18,82 @@ import engine
 
 
 class EngineTests(unittest.TestCase):
+    def test_repeated_categories_and_private_writeins_in_csv_and_xlsx(self):
+        labels = ["Software and technology", "Education", "Healthcare", "Other"]
+        headers = ["ID", "Which industry best describes your organization?", "Tell us about your experience"]
+        rows = [[str(i), labels[i % 4] if i < 180 else f"Private write-in {i}",
+                 f"Unique long written response about task {i}"] for i in range(200)]
+        rows.append(["blank", "", ""])
+        with tempfile.TemporaryDirectory() as folder:
+            for suffix in ["csv", "xlsx"]:
+                with self.subTest(format=suffix):
+                    source = Path(folder) / f"mixed.{suffix}"
+                    if suffix == "csv":
+                        with source.open("w", newline="") as output:
+                            csv.writer(output).writerows([headers, *rows])
+                    else:
+                        book = Workbook()
+                        for row in [headers, *rows]:
+                            book.active.append(row)
+                        book.save(source)
+                    loaded_headers, loaded_rows, provenance = engine.load(source)
+                    profile = engine.inspect(loaded_headers, loaded_rows, provenance)
+                    profile["id"] = "mixed"
+                    field = profile["fields"][1]
+                    self.assertEqual(field["kind"], "choice")
+                    self.assertTrue(field["allowWriteIns"])
+                    self.assertEqual(field["choices"], labels)
+                    self.assertEqual(profile["fields"][2]["kind"], "text")
+                    report = engine.report(headers, loaded_rows, provenance, profile, {})
+                    question = report["questions"][1]
+                    self.assertEqual((question["answered"], question["valid"], question["blank"]),
+                                     (200, 200, 1))
+                    self.assertEqual(question["unlisted"], 20)
+                    self.assertEqual([d["count"] for d in question["distribution"]], [45] * 4)
+                    self.assertEqual([d["percent"] for d in question["distribution"]], [22.5] * 4)
+                    self.assertNotIn("Private write-in", json.dumps(profile))
+                    self.assertNotIn("Private write-in", json.dumps(report))
+                    rows_with_new_writein = loaded_rows + [["new", "new@example.test", ""]]
+                    refreshed = engine.report(headers, rows_with_new_writein, {}, profile, {})
+                    self.assertEqual(refreshed["questions"][1]["unlisted"], 21)
+                    self.assertEqual(refreshed["questions"][1]["distribution"][3]["count"], 45)
+                    self.assertNotIn("new@example", json.dumps(refreshed))
+                    field["exclude"] = ["Other"]
+                    excluded = engine.report(headers, loaded_rows, {}, profile, {})["questions"][1]
+                    self.assertEqual((excluded["valid"], excluded["excluded"], excluded["unlisted"]),
+                                     (155, 45, 20))
+                    field["exclude"] = []
+                    field["allowWriteIns"] = False
+                    engine.validate(profile, headers, loaded_rows[:180])
+                    with self.assertRaisesRegex(engine.SurveyError, "Choices changed"):
+                        engine.validate(profile, headers, loaded_rows)
+
+    def test_repeated_category_recognition_is_not_a_fixed_option_definition(self):
+        prompt = "Which industry best describes your organization?"
+        values = ["Software"] * 90 + ["Education"] * 90 + [f"write-in {i}" for i in range(20)]
+        self.assertEqual(engine.repeated_choices(prompt, values), ["Software", "Education"])
+        at_cutoff = ["Software"] * 80 + ["Education"] * 80 + [f"write-in {i}" for i in range(40)]
+        self.assertEqual(engine.repeated_choices(prompt, at_cutoff), ["Software", "Education"])
+        self.assertEqual(engine.repeated_choices(prompt, at_cutoff[1:] + ["another write-in"]), [])
+        self.assertEqual(engine.repeated_choices(prompt, ["Software"] * 19 + ["Education"] * 19 + ["A", "B"]), ["Software", "Education"])
+        self.assertEqual(engine.repeated_choices(prompt, ["Software"] * 19 + ["Education"] * 18 + ["A", "B"]), [])
+        self.assertEqual(engine.repeated_choices(prompt, ["Software"] * 250 + ["Education"] * 247 + ["Rare"] * 3),
+                         ["Software", "Education"])
+        for header, answers in [
+            ("Tell us about your experience", values),
+            (prompt, [f"Unique answer {i}" for i in range(200)]),
+            (prompt, ["Repeated"] * 20 + [f"write-in {i}" for i in range(180)]),
+            (prompt, ["Software"] * 10 + ["Education"] * 10),
+            (prompt, ["private@example.test"] * 90 + ["Education"] * 90),
+            (prompt, ["+1 (555) 123-4567"] * 90 + ["Education"] * 90),
+        ]:
+            with self.subTest(header=header, first=answers[0]):
+                self.assertEqual(engine.repeated_choices(header, answers), [])
+        private = engine.inspect(["Which email address best describes your organization?"],
+                                 [[v] for v in values], {"name": "mixed.csv"})["fields"][0]
+        self.assertEqual(private["kind"], "private")
+        self.assertNotIn("allowWriteIns", private)
+
     def conditional_survey(self):
         headers = ["ID"] + [f"Question {i}" for i in range(2, 160)] + [
             "Are you a resident of the United States or Puerto Rico (eligibility for the sweepstakes)?",
@@ -34,6 +110,38 @@ class EngineTests(unittest.TestCase):
             ["Yes", "", "", "", ""],
         ], 1)]
         return headers, rows
+
+    def test_native_and_bundled_definitions_replace_inferred_writein_mode(self):
+        headers = ["ID", "Which industry best describes your organization?", "Completion time"]
+        rows = [[str(i), ["Software", "Education"][i % 2] if i < 180 else f"Write-in {i}",
+                 "2026-01-01"] for i in range(200)]
+        source = {"name": "mixed", "kind": "dataverse", "identity": "survey",
+                  "definitionHash": "definition", "columnIds": ["id", "q1", "completed"]}
+        self.assertTrue(engine.inspect(headers, rows, source)["fields"][1]["allowWriteIns"])
+        for kind in ["text", "unknown", "choice"]:
+            with self.subTest(native=kind):
+                snapshot = {"headers": headers, "rows": rows, "source": source,
+                            "suggestions": [{"index": 1, "kind": kind,
+                                             "choices": ["Software", "Education"] if kind == "choice" else []}]}
+                profile = engine.run({"mode": "inspect", "snapshot": snapshot})["profile"]
+                profile["id"] = "native"
+                self.assertNotIn("allowWriteIns", profile["fields"][1])
+                if kind == "choice":
+                    with self.assertRaisesRegex(engine.SurveyError, "Choices changed"):
+                        engine.run({"mode": "report", "snapshot": snapshot, "profile": profile})
+                else:
+                    report = engine.run({"mode": "report", "snapshot": snapshot, "profile": profile})
+                    self.assertEqual(report["questions"][1]["kind"], kind)
+        with tempfile.TemporaryDirectory() as folder:
+            preset = Path(folder) / "preset.json"
+            preset.write_text(json.dumps({"columns": 3, "signature": {"2": headers[1]},
+                "title": "Defined survey", "overrides": [{"start": 2, "kind": "choice",
+                    "choices": ["Software", "Education"]}]}))
+            with patch.object(engine.Path, "glob", return_value=[preset]):
+                profile = engine.inspect(headers, rows, source)
+            self.assertNotIn("allowWriteIns", profile["fields"][1])
+            with self.assertRaisesRegex(engine.SurveyError, "Choices changed"):
+                engine.validate(profile, headers, rows)
 
     def test_sparse_conditional_columns_survive_csv_and_xlsx(self):
         headers, rows = self.conditional_survey()
