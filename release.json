@@ -1,7 +1,7 @@
 {
-  "version": "0.5.1",
+  "version": "0.5.2",
   "platform": "darwin",
   "arch": "arm64",
   "engineArch": "arm64",
-  "sourceCommit": "81756339c1617a3470ec4f82962716a37e32169e"
+  "sourceCommit": "34fe28e2e833d7f041f2c5762a9645b95e7cd6bc"
 }
