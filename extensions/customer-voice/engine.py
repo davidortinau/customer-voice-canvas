@@ -156,6 +156,22 @@ def split(value):
     return list(dict.fromkeys(x.strip() for x in value.split(";") if x.strip()))
 
 
+def repeated_choices(title, values):
+    if not re.search(r"\bwhich\b.*\bbest describes\b|\b(select|choose) one\b",
+                     title, re.I) or len(values) < 40:
+        return []
+    counts = Counter(values)
+    minimum = max(3, math.ceil(len(values) * .01))
+    choices = [value for value, count in counts.items() if count >= minimum]
+    if (not 2 <= len(choices) <= 32
+            or sum(counts[v] for v in choices) < len(values) * .8
+            or any(len(v) > 120 or len(v.split()) > 12
+                   or EMAIL.search(v) or PHONE.search(v) or URL.search(v)
+                   or OBFUSCATED.search(v) for v in choices)):
+        return []
+    return choices
+
+
 def inspect(headers, rows, provenance):
     fields = []
     for index, title in enumerate(headers):
@@ -187,14 +203,22 @@ def inspect(headers, rows, provenance):
             kind, reason = "choice", "Few distinct values. Confirm that these are choices."
         elif values:
             kind, reason = "text", "Many distinct values or long written answers."
+        repeated = repeated_choices(title, values) if kind == "text" else []
+        if repeated:
+            kind, reason = "choice", (
+                "Repeated short responses cover at least 80% of answers to a single-choice prompt. "
+                "These are observed labels, not the survey's fixed option list. "
+                "Unlisted responses stay private and are counted separately. Review the interpretation.")
         choices = unique if kind in {"choice", "ordered"} else (
             list(dict.fromkeys(x for value in values for x in split(value)))
             if kind == "multiple" else [])
+        if repeated:
+            choices = repeated
         # A small free-text column can resemble a categorical question.
         # Do not expose identifiers in the proposed choice list.
         if any(EMAIL.search(x) or URL.search(x) or OBFUSCATED.search(x) for x in choices):
             kind, choices, reason = "text", [], "Possible personal text. Review privately."
-        for scale in SCALES:
+        for scale in ([] if repeated else SCALES):
             mapping = {x.casefold(): x for x in choices}
             if len(choices) >= 3 and all(x.casefold() in {s.casefold() for s in scale}
                                          for x in choices):
@@ -206,6 +230,8 @@ def inspect(headers, rows, provenance):
                        "choices": choices, "positive": [], "exclude": [], "group": "",
                        "filter": kind == "choice" and len(choices) <= 12,
                        "reason": reason, "answered": len(values)})
+        if repeated:
+            fields[-1].update(allowWriteIns=True, filter=False)
     profile = {"version": 1, "title": Path(provenance["name"]).stem,
                "headers": headers, "fields": fields, "eligibility": None,
                "followup": None, "metadataSource": False}
@@ -223,8 +249,12 @@ def inspect(headers, rows, provenance):
         for override in preset["overrides"]:
             for index in range(override["start"] - 1, override.get("end", override["start"])):
                 field = fields[index]
+                field.pop("allowWriteIns", None)
                 field.update({k: v for k, v in override.items() if k not in {"start", "end"}})
-                if "choices" not in override and field["kind"] in {"choice", "multiple"}:
+                if field["kind"] != "choice":
+                    field.pop("allowWriteIns", None)
+                if ("choices" not in override and field["kind"] in {"choice", "multiple"}
+                        and not field.get("allowWriteIns")):
                     field["choices"] = list(dict.fromkeys(
                         x for v in values_for(rows, index)
                         for x in (split(v) if field["kind"] == "multiple" else [v])))
@@ -259,11 +289,16 @@ def validate(profile, headers, rows):
                 or field.get("kind") not in KINDS):
             raise SurveyError("Invalid source column mapping.")
         ids.add(field["id"])
+        if (type(field.get("allowWriteIns", False)) is not bool
+                or field.get("allowWriteIns") and field["kind"] != "choice"):
+            raise SurveyError("Private unlisted responses require a single-choice field.")
         for key in ["choices", "positive", "exclude"]:
             if (not isinstance(field.get(key), list)
                     or not all(isinstance(x, str) for x in field[key])
                     or len(set(field[key])) != len(field[key])):
                 raise SurveyError("Choices, positive values, and exclusions must be unique text lists.")
+        if field.get("allowWriteIns") and not field["choices"]:
+            raise SurveyError("List at least one approved chart label for private unlisted responses.")
         if not isinstance(field.get("label"), str) or not isinstance(field.get("group"), str):
             raise SurveyError("Question labels and groups must be text.")
         if field["positive"] and field["kind"] not in {"choice", "ordered"}:
@@ -273,7 +308,8 @@ def validate(profile, headers, rows):
         if field["kind"] in {"choice", "ordered", "multiple"}:
             observed = set(x for v in values_for(rows, index)
                            for x in (split(v) if field["kind"] == "multiple" else [v]))
-            if observed - set(field["choices"]) - set(field["exclude"]):
+            if (not field.get("allowWriteIns")
+                    and observed - set(field["choices"]) - set(field["exclude"])):
                 raise SurveyError(f"Choices changed in column {index + 1}. Review the profile again.")
         if field["kind"] == "nps" and any(
                 not valid_score(v) for v in values_for(rows, index) if v not in field["exclude"]):
@@ -361,6 +397,9 @@ def question(field, rows):
     result = {k: field[k] for k in ["id", "label", "header", "kind", "group", "choices"]}
     result.update(answered=len(values), blank=len(rows) - len(values),
                   excluded=len(values) - len(valid), valid=len(valid), metric=None)
+    if field.get("allowWriteIns"):
+        result.update(allowWriteIns=True,
+                      unlisted=sum(v not in field["choices"] for v in valid))
     if kind in {"text", "private", "metadata", "system", "unknown"}:
         return result
     if kind in {"choice", "ordered", "multiple"}:
@@ -526,6 +565,7 @@ def run(request):
             profile["sourceIdentity"] = provenance["identity"]
             profile["sourceDefinition"] = provenance["definitionHash"]
             for suggestion in request["snapshot"].get("suggestions", []):
+                profile["fields"][suggestion["index"]].pop("allowWriteIns", None)
                 profile["fields"][suggestion["index"]].update(
                     {k: v for k, v in suggestion.items() if k != "index"})
             profile["submission"] = {"field": "c3", "kind": "date"}
@@ -539,6 +579,14 @@ def run(request):
             profile.get("sourceDefinition") != provenance["definitionHash"]):
         raise SurveyError("The live survey or question identity changed. Review the profile.")
     validate(profile, headers, rows)
+    if mode == "interpretation":
+        field = next((f for f in profile["fields"] if f["id"] == request.get("question")), None)
+        if not field or field["kind"] not in {"text", "choice"}:
+            raise SurveyError("Use Review profile for this question type.")
+        suggestions = repeated_choices(field["header"], values_for(rows, field["index"]))
+        return {"id": field["id"], "kind": field["kind"], "choices": field["choices"],
+                "allowWriteIns": field.get("allowWriteIns", False),
+                "suggestedChoices": suggestions}
     if mode == "report":
         return report(headers, rows, provenance, profile, request.get("filters", {}),
                       request.get("population", "eligible"))
