@@ -8,6 +8,7 @@ let report, proposal, surveyId, selected, tab = "overview", answers, contacts;
 let answerSearch = "", questionSearch = "", answerPage = 0, filters = {};
 let restorePosition;
 let editingQuestion;
+let interpretationChoices = [];
 let graphicQuestion, importedSettings;
 let appearanceDraft;
 const pageSize = 20;
@@ -61,6 +62,19 @@ function options(values, value = "") {
     }).join("");
 }
 
+function choiceText(values) {
+    return values.some(value => /[\r\n]/.test(value)) ? JSON.stringify(values, null, 2) : values.join("\n");
+}
+
+function readChoiceText(text, previous) {
+    if (!previous.some(value => /[\r\n]/.test(value))) return text.split("\n").map(value => value.trim()).filter(Boolean);
+    const values = JSON.parse(text);
+    if (!Array.isArray(values) || !values.every(value => typeof value === "string")) {
+        throw new Error("Multiline labels require a JSON array of exact response strings.");
+    }
+    return values;
+}
+
 function saveView() {
     if (!surveyId || report?.preview) return;
     api("view", { selected, tab, answerSearch, questionSearch, answerPage,
@@ -84,6 +98,7 @@ function renderMapping() {
       <h2>One profile. Every source column.</h2>
       <p class="muted">${proposal.source.rows} responses / ${proposal.source.columns} columns.
       Suggested types are not confirmed question definitions.</p>
+      <p class="fine">Choice lists use one response per line. Lists with embedded line breaks use a JSON array to preserve exact labels.</p>
       <div class="notice">Check each question type. Set scale order and positive choices only when the survey supports them.
       Original pages and branching are not available in a flat export. Section labels come from the saved profile or a bundled suggestion.
       You can change them below. A change to a question type resets chart choices that no longer match.</div>
@@ -115,9 +130,10 @@ function renderMapping() {
                 ["unknown", "choice", "multiple", "ordered", "nps", "number", "date", "text", "private", "system", "metadata"], f.kind)}</select></label>
             <label>Display label<input data-key="label" value="${escape(f.label)}"></label>
             <label>Matrix or section group<input data-key="group" value="${escape(f.group)}"></label>
-            <label>Choices in display order (one per line)<textarea data-key="choices">${escape(f.choices.join("\n"))}</textarea></label>
-            <label>Positive choices (one per line, optional)<textarea data-key="positive">${escape(f.positive.join("\n"))}</textarea></label>
-            <label>Excluded choices (one per line)<textarea data-key="exclude">${escape(f.exclude.join("\n"))}</textarea></label>
+            <label>Choices in display order<textarea data-key="choices">${escape(choiceText(f.choices))}</textarea></label>
+            <label>Positive choices (optional)<textarea data-key="positive">${escape(choiceText(f.positive))}</textarea></label>
+            <label>Excluded choices<textarea data-key="exclude">${escape(choiceText(f.exclude))}</textarea></label>
+            <label><input data-key="allowWriteIns" type="checkbox"${f.allowWriteIns ? " checked" : ""}>Single choice: keep unlisted responses private and count them separately (no inferred Other category)</label>
             <label><input data-key="filter" type="checkbox"${f.filter ? " checked" : ""}>Allow as a cohort filter</label>
           </div>
         </details>`).join("")}</div>
@@ -136,9 +152,10 @@ function renderMapping() {
             for (const input of row.querySelectorAll("[data-key]")) {
                 const key = input.dataset.key;
                 field[key] = input.type === "checkbox" ? input.checked :
-                    input.tagName === "TEXTAREA" ? input.value.split("\n").map(x => x.trim()).filter(Boolean) : input.value;
+                    input.tagName === "TEXTAREA" ? readChoiceText(input.value, field[key]) : input.value;
             }
             if (!["choice", "ordered", "multiple"].includes(field.kind)) field.choices = [];
+            if (field.kind !== "choice") delete field.allowWriteIns;
         }
         profile.title = $("#profile-title").value.trim() || "Survey";
         profile.eligibility = $("#eligible-field").value
@@ -187,9 +204,12 @@ function metricCard(q, tools = false) {
 }
 
 function bars(q) {
+    const notice = q.allowWriteIns ? `<p class="notice">${q.unlisted} unlisted responses are private and not charted.
+      No Other category is inferred. Percentages use all ${q.valid} valid nonblank answers, including unlisted responses.
+      Use Edit to check response interpretation and approved labels.</p>` : "";
     const chart = report.presentations?.[q.id]?.chart || "default";
-    if (chart === "default") return originalBars(q) + questionData(q);
-    if (chart === "table") return `<div class="table-wrap"><table><caption>${escape(q.label)}</caption>
+    if (chart === "default") return notice + originalBars(q) + questionData(q);
+    if (chart === "table") return `${notice}<div class="table-wrap"><table><caption>${escape(q.label)}</caption>
       <thead><tr><th>Choice</th><th>Count</th><th>Percent</th></tr></thead><tbody>
       ${(q.distribution || []).map(item => `<tr><td>${escape(item.label)}</td><td>${item.count}</td><td>${item.percent}%</td></tr>`).join("")}
       </tbody></table></div><p class="fine">Denominator: ${q.valid} valid nonblank answers.
@@ -210,7 +230,7 @@ function questionData(q) {
 
 function questionTools(q, compact = false) {
     if (compact) return `<div class="actions question-tools compact-actions">
-      <button data-edit-question="${q.id}" aria-label="Edit question: ${escape(q.label)}" title="Edit question presentation">
+      <button data-edit-question="${q.id}" aria-label="Edit question: ${escape(q.label)}" title="Edit question presentation and interpretation">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button>
       <button data-export-question="${q.id}" aria-label="Export graphic: ${escape(q.label)}" title="Export question graphic">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5"/></svg></button>
@@ -603,6 +623,9 @@ document.addEventListener("click", event => {
     const button = event.target.closest("[data-edit-question]");
     if (!button) return;
     editingQuestion = report.questions.find(q => q.id === button.dataset.editQuestion);
+    $("#interpretation-controls").hidden = true;
+    $("#change-interpretation").hidden = !["text", "choice"].includes(editingQuestion.kind);
+    $("#save-presentation").textContent = "Save presentation";
     $("#presentation-question").textContent = editingQuestion.label;
     $("#presentation-chart").innerHTML = options(chartOptions(editingQuestion).map(chart => [chart, chartLabel(chart)]),
         report.presentations?.[editingQuestion.id]?.chart || "default");
@@ -610,14 +633,56 @@ document.addEventListener("click", event => {
     $("#save-presentation").dataset.disabled = String(Boolean(report.preview));
     $("#presentation-dialog").showModal();
 });
+function interpretationField() {
+    const kind = $("#interpretation-kind").value;
+    return { kind: kind === "text" ? "text" : "choice", allowWriteIns: kind === "choice-writeins" };
+}
+$("#change-interpretation").onclick = () => work("Reading question settings...", async () => {
+    const settings = await api("interpretation", { action: "inspect", surveyId,
+        question: editingQuestion.id, sha256: report.source.sha256 });
+    $("#interpretation-kind").value = settings.kind === "text" ? "text" : settings.allowWriteIns ? "choice-writeins" : "choice";
+    interpretationChoices = settings.choices.length ? settings.choices : settings.suggestedChoices;
+    $("#interpretation-choices").value = choiceText(interpretationChoices);
+    $("#interpretation-suggestion").textContent = settings.suggestedChoices.length
+        ? "Repeated short responses are suggestions, not the fixed option list. Check each label against the survey."
+        : "No repeated-label suggestion meets the checks. Enter only approved category labels, not private written answers.";
+    $("#confirm-interpretation").checked = false;
+    $("#interpretation-controls").hidden = false;
+    $("#save-presentation").textContent = "Save interpretation and presentation";
+    $("#interpretation-kind").onchange();
+});
+$("#interpretation-kind").onchange = () => {
+    const field = interpretationField();
+    $("#interpretation-choice-controls").hidden = field.kind === "text";
+    $("#presentation-chart").innerHTML = options(chartOptions(field).map(chart => [chart, chartLabel(chart)]), "default");
+};
+$("#interpretation-profile").onclick = () => {
+    $("#presentation-dialog").close();
+    work("Opening question mapping...", async () => {
+        await reviewProfile();
+        const row = $(`[data-field="${editingQuestion.id}"]`);
+        row.open = true;
+        row.scrollIntoView();
+        row.querySelector('[data-key="kind"]').focus();
+    });
+};
 $("#cancel-presentation").onclick = () => $("#presentation-dialog").close();
 $("#presentation-form").onsubmit = event => {
     event.preventDefault();
     work("Saving question presentation...", async () => {
         const chart = $("#presentation-chart").value;
-        $("#presentation-dialog").close();
-        const next = await api("presentation", { surveyId,
+        const interpreting = !$("#interpretation-controls").hidden;
+        if (interpreting && !$("#confirm-interpretation").checked) {
+            throw new Error("Check the response interpretation confirmation before saving.");
+        }
+        const field = interpreting ? interpretationField() : null;
+        const next = interpreting ? await api("interpretation", { action: "save", surveyId,
+            question: editingQuestion.id, sha256: report.source.sha256, ...field,
+            choices: field.kind === "text" ? [] : readChoiceText($("#interpretation-choices").value, interpretationChoices),
+            chart }) : await api("presentation", { surveyId,
             presentations: { ...report.presentations, [editingQuestion.id]: { chart } } });
+        $("#presentation-dialog").close();
+        answers = null;
         await acceptReport(next);
     });
 };
