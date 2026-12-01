@@ -13,7 +13,9 @@ export function chartOptions(question) {
         return ["default", "summary"];
     }
     const charts = ["default", "horizontal", "vertical", "dot", "table"];
-    if (["choice", "ordered", "nps"].includes(question.kind)) charts.push("stacked", "pie", "donut");
+    if (["choice", "ordered", "nps"].includes(question.kind) && !question.allowWriteIns) {
+        charts.push("stacked", "pie", "donut");
+    }
     return charts;
 }
 
@@ -96,6 +98,10 @@ export function questionGraphic(question, chart = "default", context = "", appea
     text(q.label, 30, 24, 64);
     text(context, 30, 14, 110);
     text(`${q.answered} answered / ${q.blank} blank / ${q.valid} valid / ${q.excluded} excluded`, 30, 14);
+    if (q.allowWriteIns) {
+        text(`${q.unlisted} unlisted responses are private and not charted. No Other category is inferred.`, 30, 14);
+        text("Percentages use all valid nonblank answers, including unlisted responses.", 30, 14);
+    }
     if (q.metric) {
         const score = q.metric.value === null ? "Suppressed" : `${q.metric.value}${q.metric.label === "NPS" ? "" : "%"}`;
         text(`${q.metric.label}: ${score} / n=${q.metric.denominator}. ${q.metric.method}`, 30, 14, 110);

@@ -15,7 +15,7 @@ not a fully validated live connector.
 
 ## Install and open a survey
 
-Version 0.5.1 provides these packages. Marketplace entries are advertised only
+Version 0.5.2 provides these packages. Marketplace entries are advertised only
 after all required GitHub checks pass and the packages are published.
 
 | System | Package name | Built package branch |
@@ -240,6 +240,33 @@ Choose a presentation, then select **Save presentation**. Use **Review profile**
 to save a profile first if you opened a quick view. Existing charts remain the
 default until you choose a different presentation.
 
+For a written-answer or single-choice question, select **Edit**, then **Change
+response interpretation**. Choose written answers, a complete single-choice
+list, or listed categories with private unlisted responses. Check the approved
+chart labels against the survey, confirm the meaning, and save. This changes
+only that question and resets its scoring, exclusions, and cohort-filter
+setting. Remove an active filter on that question first. **Review profile**
+also has Question type, Choices, and the private-unlisted-response setting.
+The Edit dialog links to that question's full profile controls.
+Lists with embedded line breaks use a JSON array to preserve exact response
+labels. Approved labels are visible in charts and saved in the profile; check
+that they contain no private information.
+
+On a new import, the viewer can suggest categories for a single-choice prompt
+when at least 40 nonblank answers contain 2 to 32 repeated short labels that
+cover at least 80% of answers. Each suggested label must appear at least three
+times and in at least 1% of answers. Labels that look like contact data are
+not suggested. This is an observed-label suggestion, not the survey's fixed
+option list. Existing saved roles do not change automatically.
+
+Listed-category mode charts exact matches to the saved labels. Unlisted
+responses remain private and appear only as a combined count. Rare answers
+are not renamed Other. An actual listed Other answer keeps its own count.
+Percentages include unlisted valid nonblank answers, so the plotted percentages
+can total less than 100%. The approved labels stay unchanged after refresh
+and reopen. Complete-list mode still rejects new unlisted values. Shared
+presentation settings do not include interpretation settings or response values.
+
 Choice, ordered-scale, and NPS questions support horizontal bars, columns,
 dot plots, a data table, a 100% stacked bar, pie charts, and donut charts.
 Multiple-choice, number, and date distributions support bars, columns, dots,
@@ -247,6 +274,8 @@ and tables. Pie and 100% stacked charts are not offered for multiple selections
 or numerical and date distributions. No trend, correlation, or extra data
 dimension is inferred. Written-answer questions support the answer reader or
 a counts-only summary. Unknown fields support a summary until mapped.
+Listed-category mode does not offer pie, donut, or 100% stacked charts because
+unlisted responses are not plotted.
 
 Chart choices are stored in the saved profile by question ID. They do not
 depend on response counts, file names, timestamps, or source hashes. They stay
@@ -505,6 +534,10 @@ node tests/presentation-browser-check.mjs
 node tests/themes-browser-check.mjs
 node tests/accessibility-browser-check.mjs
 ```
+
+The presentation check also uses synthetic fixed categories plus sparse
+write-ins. It checks Edit, interpretation approval, charting, private unlisted
+counts, refresh, a fresh viewer process, and the link to full profile controls.
 
 This checks the approval control, survey selection, shared profile/charts,
 and failure retention. It does not open Microsoft sign-in or contact a tenant.
