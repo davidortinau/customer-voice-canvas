@@ -219,6 +219,43 @@ export async function startViewer(input = {}, options = {}) {
         controller = new AbortController();
         const signal = AbortSignal.any([controller.signal, lifetime.signal]);
         try {
+            if (name === "interpretation") {
+                if (!current || request.surveyId !== current.record.profile.id) {
+                    throw new Error("This report changed. Open its current question settings.");
+                }
+                if (request.sha256 !== current.report.source.sha256) {
+                    throw new Error("This view is stale. Use the current report.");
+                }
+                const field = current.record.profile.fields.find(f => f.id === request.question);
+                if (!field || !["text", "choice"].includes(field.kind)) {
+                    throw new Error("Use Review profile for this question type.");
+                }
+                if (request.action === "inspect") {
+                    return analyze({ ...model(current), mode: "interpretation", question: field.id }, { signal });
+                }
+                if (request.action !== "save") throw new Error("Select an interpretation action.");
+                if (current.record.preview) throw new Error("Review and save the profile before changing response interpretation.");
+                if (!["text", "choice"].includes(request.kind)) throw new Error("Select written answers or single-choice responses.");
+                if (current.report.scope.filters[field.id] !== undefined) {
+                    throw new Error("Reset this question's cohort filter before changing its interpretation.");
+                }
+                const changed = { ...field, kind: request.kind, choices: request.choices,
+                    allowWriteIns: request.allowWriteIns, filter: false, positive: [], exclude: [],
+                    reason: "Response interpretation confirmed from question Edit." };
+                const profile = { ...current.record.profile, fields: current.record.profile.fields.map(
+                    f => f.id === field.id ? changed : f), presentations: { ...current.record.profile.presentations } };
+                profile.presentations[field.id] = { chart: request.chart };
+                profile.presentations = validatePresentations(profile, profile.presentations);
+                const record = { ...current.record, profile };
+                const report = await analyze({ ...model(current), profile, mode: "report" }, { signal });
+                signal.throwIfAborted();
+                report.preview = false;
+                report.presentations = profile.presentations;
+                report.appearance = validateAppearance(profile.appearance);
+                await writeRecord(root, record);
+                current = { ...current, record, report };
+                return report;
+            }
             if (name === "signin") {
                 const config = { environment: environment(request.environment),
                     tenant: guid(request.tenant), clientId: guid(request.clientId) };
